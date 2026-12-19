@@ -8,7 +8,10 @@ at all.
 
 import pytest
 
-from gridappsd.goss import _serialize_message, _unpack_stomp_args
+import logging
+import threading
+
+from gridappsd.goss import CallbackRouter, _serialize_message, _unpack_stomp_args
 
 
 class _FakeFrame:
@@ -126,3 +129,35 @@ class TestSerializeMessage:
         result = _serialize_message(payload)
 
         assert result is payload
+
+
+class TestCallbackRouter:
+    def test_exception_in_callback_does_not_stop_router_thread(self, caplog):
+        router = CallbackRouter()
+        received = []
+        done = threading.Event()
+
+        def failing_cb(headers, message):
+            raise RuntimeError("boom in subscriber")
+
+        def healthy_cb(headers, message):
+            received.append((headers["destination"], message))
+            if len(received) == 3:
+                done.set()
+
+        router.add_callback("/topic/example.a", failing_cb)
+        router.add_callback("/topic/example.b", healthy_cb)
+
+        with caplog.at_level(logging.ERROR, logger="gridappsd.goss"):
+            router.on_message({"destination": "/topic/example.a"}, '{"n": 0}')
+            for idx in range(1, 4):
+                router.on_message({"destination": "/topic/example.b"}, f'{{"n": {idx}}}')
+            assert done.wait(timeout=2.0), "healthy callback did not receive all messages"
+
+        assert router._thread.is_alive()
+        assert received == [
+            ("/topic/example.b", {"n": 1}),
+            ("/topic/example.b", {"n": 2}),
+            ("/topic/example.b", {"n": 3}),
+        ]
+        assert any("/topic/example.a" in rec.getMessage() for rec in caplog.records)

@@ -411,7 +411,11 @@ class CallbackRouter(object):
                 pass
 
             for c in cb:
-                c(hdrs, msg)
+                try:
+                    c(hdrs, msg)
+                except Exception:
+                    topic = hdrs.get("destination", "<unknown>") if isinstance(hdrs, dict) else "<unknown>"
+                    _log.exception("Exception in subscriber callback for topic %s", topic)
             sleep(0.01)
 
     def add_callback(self, topic, callback):
